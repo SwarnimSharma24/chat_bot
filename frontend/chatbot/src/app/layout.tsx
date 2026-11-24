@@ -1,32 +1,45 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
 import Header from "@/components/Header";
+import { ThemeProvider } from "@/context/ThemeContext";
+import { ChatProvider } from "@/context/ChatContext";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
+export const metadata: Metadata = {
+  title: "Chatbot AI | Intelligent Assistant",
+  description: "Next.js RAG Chatbot powered by FastAPI and FAISS",
+};
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f4f4f5" },
+    { media: "(prefers-color-scheme: dark)", color: "#1e1e1e" },
+  ],
+};
 
-// export const metadata: Metadata = {
-//   title: "Chatbot",
-//   description: "AI Chatbot Application",
-// };
-
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
+      className="h-full antialiased dark"
     >
-      <body className="min-h-full flex flex-col bg-[#f8fafc]">
-        <Header />
-        {children}
+      <body className="h-full flex flex-col bg-[var(--background)] text-[var(--foreground)] overscroll-none">
+        <ThemeProvider>
+          <ChatProvider>
+            <Header />
+            <main className="flex-1 flex flex-col min-h-0 w-full bg-[var(--background)]">
+              {children}
+            </main>
+          </ChatProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

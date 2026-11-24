@@ -1,193 +1,87 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
-import { ArrowUp } from "lucide-react";
-import { chatApi } from "@/services";
-import axios from "axios";
-
-interface SimpleMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-}
+import React, { useRef, useEffect, useState } from "react";
+import { ArrowDown, Bot } from "lucide-react";
+import { useChat } from "@/context/ChatContext";
+import { WelcomeState, MessageItem, ChatInput } from "@/components";
 
 export default function MainPage() {
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<SimpleMessage[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const { messages, isLoading } = useChat();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  console.log(messages, "messages>>>>");
-
+  // Auto-scroll to bottom on new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-
-    const query = input.trim();
-
-    if (!query || isLoading) return;
-
-    setInput("");
-
-    const userMsg: SimpleMessage = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      content: query,
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-    setIsLoading(true);
-
-    try {
-      const response = await chatApi(query);
-
-      console.log(response, "response>>>>");
-
-      const answer = response?.answer || "No response received.";
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: answer,
-        },
-      ]);
-    } catch (error: any) {
-      console.error("Chat API Error:", error);
-
-      let errorMessage = "Something went wrong while processing your request.";
-
-      if (error.response) {
-        // Backend responded with an HTTP error
-        const status = error.response.status;
-        const detail = error.response.data?.detail;
-
-        if (status === 503) {
-          const backendMessage =
-            typeof detail === "string" ? detail : detail?.message;
-
-          if (backendMessage?.toLowerCase().includes("ollama")) {
-            errorMessage =
-              "AI service is temporarily unavailable. Please try again shortly.";
-          } else {
-            errorMessage = "Server is busy. Please try again shortly.";
-          }
-        } else if (status === 401) {
-          errorMessage = "Your session has expired. Please log in again.";
-        } else if (status === 422) {
-          errorMessage = "Invalid request. Please check your message.";
-        } else if (status >= 500) {
-          errorMessage =
-            "Something went wrong on the server. Please try again later.";
-        } else {
-          errorMessage =
-            typeof detail === "string"
-              ? detail
-              : "Unable to process your request.";
-        }
-      } else if (error.request) {
-        // Request was sent, but no response was received
-        errorMessage = "Failed to connect to the backend server.";
-      } else {
-        // Error occurred while preparing the request
-        errorMessage = "Unable to send your message. Please try again.";
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: "assistant",
-          content: errorMessage,
-        },
-      ]);
-    } finally {
-      setIsLoading(false);
-    }
+  // Track scroll position to show/hide "Scroll to bottom" button
+  const handleScroll = () => {
+    if (!scrollContainerRef.current) return;
+    const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
+    const isFarFromBottom = scrollHeight - scrollTop - clientHeight > 180;
+    setShowScrollBottom(isFarFromBottom);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      handleSend();
-    }
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
   const hasMessages = messages.length > 0;
 
   return (
-    <main className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-4 py-6 min-h-[calc(100vh-4rem)]">
-      {/* Messages area (if any) */}
-      {hasMessages ? (
-        <div className="flex-1 overflow-y-auto space-y-4 py-4 mb-4">
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex ${
-                msg.role === "user" ? "justify-end" : "justify-start"
-              }`}
-            >
-              <div
-                className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
-                  msg.role === "user"
-                    ? "bg-slate-900 text-white rounded-br-xs"
-                    : "bg-white text-slate-800 border border-slate-200/80 rounded-bl-xs shadow-xs"
-                }`}
-              >
-                {msg.content}
-              </div>
-            </div>
-          ))}
+    <div className="flex-1 flex flex-col justify-between w-full h-[calc(100dvh-3.5rem)] sm:h-[calc(100dvh-4rem)] overflow-hidden relative bg-[var(--background)]">
+      {/* Scrollable Messages Area */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 overscroll-contain"
+      >
+        <div className="max-w-3xl w-full mx-auto min-h-full flex flex-col">
+          {!hasMessages ? (
+            <WelcomeState />
+          ) : (
+            <div className="py-2">
+              {messages.map((msg) => (
+                <MessageItem key={msg.id} message={msg} />
+              ))}
 
-          {isLoading && (
-            <div className="flex justify-start">
-              <div className="bg-white border border-slate-200/80 px-4 py-2.5 rounded-2xl rounded-bl-xs text-xs text-slate-400 flex items-center gap-1.5 shadow-xs">
-                <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce [animation-delay:-0.3s]"></span>
-                <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce [animation-delay:-0.15s]"></span>
-                <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce"></span>
-              </div>
+              {/* Thinking / Loading indicator (ONLY animated dots, dark grey style) */}
+              {isLoading && (
+                <div className="flex items-start gap-2.5 sm:gap-3.5 mb-5 animate-in fade-in duration-200">
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-neutral-800 dark:bg-[#2c2c2e] text-white flex items-center justify-center shrink-0 border border-neutral-700 shadow-xs">
+                    <Bot className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-neutral-100" />
+                  </div>
+                  <div className="bg-white dark:bg-[#262628] border border-neutral-300 dark:border-neutral-700 px-4 py-3 rounded-2xl rounded-tl-xs shadow-xs flex items-center gap-1.5">
+                    <span className="w-2 h-2 bg-neutral-400 dark:bg-neutral-400 rounded-full animate-bounce [animation-delay:-0.3s]"></span>
+                    <span className="w-2 h-2 bg-neutral-400 dark:bg-neutral-400 rounded-full animate-bounce [animation-delay:-0.15s]"></span>
+                    <span className="w-2 h-2 bg-neutral-400 dark:bg-neutral-400 rounded-full animate-bounce"></span>
+                  </div>
+                </div>
+              )}
+
+              <div ref={messagesEndRef} className="h-4" />
             </div>
           )}
-          <div ref={messagesEndRef} />
         </div>
-      ) : (
-        <div className="flex-1 flex items-center justify-center" />
+      </div>
+
+      {/* Floating Scroll to Bottom Button */}
+      {showScrollBottom && (
+        <button
+          type="button"
+          onClick={scrollToBottom}
+          aria-label="Scroll to latest message"
+          title="Scroll to bottom"
+          className="absolute bottom-24 right-4 sm:right-8 z-30 p-2.5 rounded-full bg-white dark:bg-[#2c2c2e] text-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 shadow-lg hover:shadow-xl hover:scale-105 active:scale-95 transition-all animate-in fade-in zoom-in duration-150"
+        >
+          <ArrowDown className="w-4 h-4" />
+        </button>
       )}
 
-      {/* Simple Textbar */}
-      <div className="w-full pb-4">
-        <form
-          onSubmit={handleSend}
-          className="relative flex items-center w-full bg-white border border-slate-300 rounded-full shadow-xs px-4 py-2.5 focus-within:border-slate-500 focus-within:ring-2 focus-within:ring-slate-200 transition-all"
-        >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Type your message..."
-            disabled={isLoading}
-            className="flex-1 bg-transparent text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
-          />
-
-          <button
-            type="submit"
-            disabled={!input.trim() || isLoading}
-            aria-label="Send"
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ml-2 ${
-              input.trim() && !isLoading
-                ? "bg-slate-900 text-white hover:bg-slate-800 active:scale-95"
-                : "bg-slate-100 text-slate-300 cursor-not-allowed"
-            }`}
-          >
-            <ArrowUp className="w-4 h-4 stroke-[2.5]" />
-          </button>
-        </form>
-      </div>
-    </main>
+      {/* Sticky Bottom Input Bar */}
+      <ChatInput />
+    </div>
   );
 }
