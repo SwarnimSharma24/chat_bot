@@ -389,12 +389,22 @@ def verify_claim(claim, context):
 # Validate complete generated answer
 # --------------------------------------------------
 
-def validate_answer(answer, context):
+def validate_answer(
+    answer,
+    context,
+    evidence_selector=None,
+    top_k=2,
+):
     """
-    Apply all-or-nothing validation.
+    Apply claim-level evidence selection and all-or-nothing validation.
 
-    Any unsupported, contradicted, or uncertain claim
-    causes the fallback response to be returned.
+    If evidence_selector is provided:
+    - Select top_k chunks for each individual claim.
+    - Build claim-specific context from those chunks.
+    - Verify the claim against that context.
+
+    If evidence_selector is not provided:
+    - Preserve the original behavior and use the supplied text context.
     """
 
     if not isinstance(answer, str):
@@ -403,7 +413,6 @@ def validate_answer(answer, context):
     claims = split_claims(answer)
 
     if not claims:
-
         return {
             "answer": FALLBACK,
             "is_valid": False,
@@ -412,21 +421,99 @@ def validate_answer(answer, context):
 
     # An existing fallback answer is already safe.
     if answer.strip() == FALLBACK:
-
         return {
             "answer": FALLBACK,
             "is_valid": True,
             "claims": [],
         }
 
+    if evidence_selector is not None:
+
+        if not callable(evidence_selector):
+            raise TypeError(
+                "evidence_selector must be callable."
+            )
+
+        if not isinstance(context, list):
+            raise TypeError(
+                "context must be a list of search results "
+                "when evidence_selector is provided."
+            )
+
+        if (
+            isinstance(top_k, bool)
+            or not isinstance(top_k, int)
+            or top_k <= 0
+        ):
+            raise ValueError(
+                "top_k must be a positive integer."
+            )
+
+    elif not isinstance(context, str):
+        raise TypeError(
+            "context must be a string when no "
+            "evidence_selector is provided."
+        )
+
     results = []
 
     for claim in claims:
 
+        selected_chunks = None
+
+        if evidence_selector is not None:
+
+            selected_chunks = evidence_selector(
+                claim,
+                context,
+                top_k=top_k,
+            )
+
+            if not isinstance(selected_chunks, list):
+                raise TypeError(
+                    "evidence_selector must return a list."
+                )
+
+            evidence_texts = []
+
+            for chunk in selected_chunks:
+
+                if not isinstance(chunk, dict):
+                    raise TypeError(
+                        "Each selected chunk must be a dictionary."
+                    )
+
+                document = chunk.get("document")
+
+                if not isinstance(document, str):
+                    raise ValueError(
+                        "Each selected chunk must contain "
+                        "a string 'document' field."
+                    )
+
+                document = document.strip()
+
+                if document:
+                    evidence_texts.append(document)
+
+            claim_context = "\n".join(evidence_texts)
+
+        else:
+            claim_context = context
+
         result = verify_claim(
             claim,
-            context,
+            claim_context,
         )
+
+        if selected_chunks is not None:
+            result["selected_chunks"] = [
+                {
+                    "chunk_id": chunk.get("chunk_id"),
+                    "rerank_score": chunk.get("rerank_score"),
+                }
+                for chunk in selected_chunks
+            ]
 
         results.append(result)
 

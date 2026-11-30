@@ -16,6 +16,20 @@ htmlcov/
 *.log
 *_run.txt
 
+# HuggingFace & ML Model Caches / Heavy Weights
+hf_cache/
+**/hf_cache/
+.cache/
+**/.cache/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.h5
+spm.model
+
 # Node.js & Next.js
 **/node_modules/
 **/.next/
@@ -27,6 +41,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+*.tsbuildinfo
+**/next-env.d.ts
+**/.vercel/
 
 # Environment Variables & Secrets
 .env
