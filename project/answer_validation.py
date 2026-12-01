@@ -389,12 +389,161 @@ def verify_claim(claim, context):
 # Validate complete generated answer
 # --------------------------------------------------
 
+
 def validate_answer(
     answer,
     context,
     evidence_selector=None,
     top_k=2,
 ):
+    """
+    Validate individual claims and reconstruct an answer
+    using only supported claims.
+    """
+
+    if not isinstance(answer, str):
+        raise TypeError("answer must be a string.")
+
+    claims = split_claims(answer)
+
+    if not claims:
+        return {
+            "answer": FALLBACK,
+            "is_valid": False,
+            "is_fully_supported": False,
+            "supported_claims": [],
+            "removed_claims": [],
+            "claims": [],
+        }
+
+    if answer.strip() == FALLBACK:
+        return {
+            "answer": FALLBACK,
+            "is_valid": True,
+            "is_fully_supported": True,
+            "supported_claims": [],
+            "removed_claims": [],
+            "claims": [],
+        }
+
+    if evidence_selector is not None:
+
+        if not callable(evidence_selector):
+            raise TypeError(
+                "evidence_selector must be callable."
+            )
+
+        if not isinstance(context, list):
+            raise TypeError(
+                "context must be a list of search results."
+            )
+
+        if (
+            isinstance(top_k, bool)
+            or not isinstance(top_k, int)
+            or top_k <= 0
+        ):
+            raise ValueError(
+                "top_k must be a positive integer."
+            )
+
+    elif not isinstance(context, str):
+        raise TypeError(
+            "context must be a string."
+        )
+
+    results = []
+    supported_claims = []
+    removed_claims = []
+
+    for claim in claims:
+
+        selected_chunks = None
+
+        if evidence_selector is not None:
+
+            selected_chunks = evidence_selector(
+                claim,
+                context,
+                top_k=top_k,
+            )
+
+            if not isinstance(selected_chunks, list):
+                raise TypeError(
+                    "evidence_selector must return a list."
+                )
+
+            evidence_texts = []
+
+            for chunk in selected_chunks:
+
+                if not isinstance(chunk, dict):
+                    raise TypeError(
+                        "Each selected chunk must be a dictionary."
+                    )
+
+                document = chunk.get("document")
+
+                if not isinstance(document, str):
+                    raise ValueError(
+                        "Each selected chunk must contain "
+                        "a string 'document' field."
+                    )
+
+                document = document.strip()
+
+                if document:
+                    evidence_texts.append(document)
+
+            claim_context = "\n".join(evidence_texts)
+
+        else:
+            claim_context = context
+
+        result = verify_claim(
+            claim,
+            claim_context,
+        )
+
+        if selected_chunks is not None:
+            result["selected_chunks"] = [
+                {
+                    "chunk_id": chunk.get("chunk_id"),
+                    "rerank_score": chunk.get("rerank_score"),
+                }
+                for chunk in selected_chunks
+            ]
+
+        results.append(result)
+
+        if result["status"] == "supported":
+            supported_claims.append(claim)
+        else:
+            removed_claims.append({
+                "claim": claim,
+                "status": result["status"],
+            })
+
+    # Reconstruct answer using supported claims only.
+    final_answer = (
+        " ".join(supported_claims)
+        if supported_claims
+        else FALLBACK
+    )
+
+    is_fully_supported = (
+        len(supported_claims) == len(claims)
+    )
+
+    return {
+        "answer": final_answer,
+        "is_valid": bool(supported_claims),
+        "is_fully_supported": is_fully_supported,
+        "supported_claims": supported_claims,
+        "removed_claims": removed_claims,
+        "claims": results,
+    }
+
     """
     Apply claim-level evidence selection and all-or-nothing validation.
 
