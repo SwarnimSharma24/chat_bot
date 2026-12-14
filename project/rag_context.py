@@ -299,6 +299,7 @@ def ask_chatbot(
         context=search_results,
         evidence_selector=select_evidence_for_claim,
         top_k=2,
+        query=query,
     )
 
     print("\n--- DEBUG: ANSWER VALIDATION ---")
@@ -332,9 +333,22 @@ def ask_chatbot(
     # Step 9: Extract sources from original answer-generation context.
     sources = extract_sources(reranked_results)
 
+    # Step 10: Build claim-to-evidence mapping.
+    claim_evidence = [
+        {
+            "claim": claim_result["claim"],
+            "status": claim_result["status"],
+            "selected_evidence": claim_result.get(
+                "selected_chunks", []
+            ),
+        }
+        for claim_result in validation_result["claims"]
+    ]
+
     return {
         "answer": answer,
         "sources": sources,
+        "claim_evidence": claim_evidence,
     }
 
 

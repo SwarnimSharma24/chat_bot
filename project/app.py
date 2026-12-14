@@ -67,11 +67,16 @@ class ChatSource(BaseModel):
     rrf_score: float | None = None
     rerank_score: float | None = None
 
+class ClaimEvidence(BaseModel):
+    claim: str
+    status: str
+    selected_evidence: list[ChatSource] = Field(default_factory=list)
 
 class ChatResponse(BaseModel):
     question: str
     answer: str
     sources: list[ChatSource] = Field(default_factory=list)
+    claim_evidence: list[ClaimEvidence] = Field(default_factory=list)
 
 
 def check_redis():
@@ -189,6 +194,7 @@ def chat(request: ChatRequest, response: Response):
             question=question,
             answer=result["answer"],
             sources=result["sources"],
+            claim_evidence=result.get("claim_evidence", []),
         )
 
     except InferenceBusyError as error:

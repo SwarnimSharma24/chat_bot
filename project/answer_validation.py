@@ -3,6 +3,7 @@ import re
 import torch
 
 from sentence_transformers import CrossEncoder
+from atomic_claim_prototype import split_atomic_claims
 
 
 # --------------------------------------------------
@@ -16,6 +17,8 @@ CONTRADICTION_THRESHOLD = 0.75
 CONFIDENCE_MARGIN = 0.10
 
 MAX_COMBINED_CONTEXT_CHARS = 4000
+
+MIN_EVIDENCE_CHUNKS = 2
 
 BULLET_PATTERN = re.compile(
     r"^\s*(?:[-*•]|\d+[.)])\s+"
@@ -128,6 +131,51 @@ def split_claims(answer):
 
 
 # --------------------------------------------------
+# Atomic claim decomposition
+# --------------------------------------------------
+
+def decompose_answer_into_atomic_claims(answer):
+    """
+    Split an answer into sentences and then decompose
+    supported sentence structures into atomic claims.
+
+    Ambiguous structures are preserved by the
+    conservative spaCy decomposition function.
+    """
+
+    sentences = split_claims(answer)
+
+    atomic_claims = []
+
+    for sentence in sentences:
+
+        decomposed = split_atomic_claims(sentence)
+
+        if not isinstance(decomposed, list):
+            raise TypeError(
+                "split_atomic_claims must return a list."
+            )
+
+        if not decomposed:
+            atomic_claims.append(sentence)
+            continue
+
+        for claim in decomposed:
+
+            if not isinstance(claim, str):
+                raise TypeError(
+                    "Atomic claims must be strings."
+                )
+
+            claim = claim.strip()
+
+            if claim:
+                atomic_claims.append(claim)
+
+    return atomic_claims
+
+
+# --------------------------------------------------
 # Convert logits into probabilities
 # --------------------------------------------------
 
@@ -199,10 +247,128 @@ def _classify_scores(scores):
 
 
 # --------------------------------------------------
+# Create an unknown verification result
+# --------------------------------------------------
+
+def _unknown_result(claim):
+    """Return a consistent unknown verification result."""
+
+    return {
+        "claim": claim,
+        "status": "unknown",
+        "individual": {},
+        "combined": {},
+        "evidence": None,
+        "evidence_details": [],
+        "citations": [],
+    }
+
+
+# --------------------------------------------------
+# Build traceable evidence sentence records
+# --------------------------------------------------
+
+def _build_evidence_records(selected_chunks):
+    """
+    Split selected chunks into sentences while
+    preserving their original chunk identity.
+    """
+
+    if not isinstance(selected_chunks, list):
+        raise TypeError(
+            "selected_chunks must be a list."
+        )
+
+    evidence_records = []
+
+    for chunk in selected_chunks:
+
+        if not isinstance(chunk, dict):
+            raise TypeError(
+                "Each chunk must be a dictionary."
+            )
+
+        document = chunk.get("document")
+
+        if not isinstance(document, str):
+            raise ValueError(
+                "Each chunk must contain a string "
+                "'document' field."
+            )
+
+        sentences = split_claims(document)
+
+        for sentence in sentences:
+
+            evidence_records.append({
+                "text": sentence,
+                "chunk_id": chunk.get("chunk_id"),
+                "source": chunk.get("source"),
+            })
+
+    return evidence_records
+
+
+# --------------------------------------------------
+# Extract individual supporting citations
+# --------------------------------------------------
+
+def _extract_supporting_citations(
+    evidence_details,
+    claim_status,
+):
+    """
+    Extract unique chunk citations from individually
+    supporting evidence sentences.
+    """
+
+    if claim_status != "supported":
+        return []
+
+    citations = {}
+
+    for evidence in evidence_details:
+
+        if evidence["entailment"] < ENTAILMENT_THRESHOLD:
+            continue
+
+        chunk_id = evidence.get("chunk_id")
+        source = evidence.get("source")
+
+        if chunk_id is None or not source:
+            continue
+
+        key = (source, chunk_id)
+
+        existing = citations.get(key)
+
+        if (
+            existing is None
+            or evidence["entailment"]
+            > existing["entailment"]
+        ):
+
+            citations[key] = {
+                "chunk_id": chunk_id,
+                "source": source,
+                "evidence": evidence["text"],
+                "entailment": evidence["entailment"],
+                "contradiction": evidence["contradiction"],
+                "support_type": "individual",
+            }
+
+    return sorted(
+        citations.values(),
+        key=lambda item: item["entailment"],
+        reverse=True,
+    )
+
+
+# --------------------------------------------------
 # Verify one claim against retrieved evidence
 # --------------------------------------------------
 
-def verify_claim(claim, context):
+def verify_claim(claim, context, evidence_records=None):
     """
     Verify one generated claim against retrieved evidence.
 
@@ -220,26 +386,35 @@ def verify_claim(claim, context):
     context = context.strip()
 
     if not claim or not context:
+        return _unknown_result(claim)
 
-        return {
-            "claim": claim,
-            "status": "unknown",
-            "individual": {},
-            "combined": {},
-            "evidence": None,
-        }
+    
+    if evidence_records is None:
 
-    evidence_sentences = split_claims(context)
+        # Preserve backward compatibility.
+        evidence_records = [
+            {
+                "text": sentence,
+                "chunk_id": None,
+                "source": None,
+            }
+            for sentence in split_claims(context)
+        ]
+
+    elif not isinstance(evidence_records, list):
+
+        raise TypeError(
+            "evidence_records must be a list."
+        )
+
+    evidence_sentences = [
+        record["text"]
+        for record in evidence_records
+    ]
 
     if not evidence_sentences:
+        return _unknown_result(claim)
 
-        return {
-            "claim": claim,
-            "status": "unknown",
-            "individual": {},
-            "combined": {},
-            "evidence": None,
-        }
 
     # --------------------------------------------------
     # Level 1: Individual evidence comparison
@@ -259,11 +434,19 @@ def verify_claim(claim, context):
 
     supporting_evidence = None
     contradictory_evidence = None
+    evidence_details = []
 
-    for evidence, scores in zip(
-        evidence_sentences,
+    if len(evidence_records) != len(individual_scores):
+        raise RuntimeError(
+            "Evidence records and NLI scores are misaligned."
+        )
+
+    for record, scores in zip(
+        evidence_records,
         individual_scores,
     ):
+
+        evidence = record["text"]
 
         entailment = float(
             scores[LABEL_TO_ID["entailment"]]
@@ -272,6 +455,21 @@ def verify_claim(claim, context):
         contradiction = float(
             scores[LABEL_TO_ID["contradiction"]]
         )
+
+        neutral = float(
+            scores[LABEL_TO_ID["neutral"]]
+        )
+
+        evidence_details.append({
+            "text": evidence,
+            "chunk_id": record.get("chunk_id"),
+            "source": record.get("source"),
+            "entailment": entailment,
+            "contradiction": contradiction,
+            "neutral": neutral,
+            "status": _classify_scores(scores),
+        })
+
 
         if entailment > best_entailment:
 
@@ -325,7 +523,7 @@ def verify_claim(claim, context):
     # Level 3: Conservative final decision
     # --------------------------------------------------
 
-    # Conflicting individual evidence always produces unknown.
+    # Conflicting individual evidence produces unknown.
     if has_support and has_contradiction:
 
         status = "unknown"
@@ -365,10 +563,15 @@ def verify_claim(claim, context):
         status = "unknown"
         selected_evidence = None
 
+
+    citations = _extract_supporting_citations(
+        evidence_details,
+        status,
+    )
+
     # --------------------------------------------------
     # Return verification result
     # --------------------------------------------------
-
     return {
         "claim": claim,
         "status": status,
@@ -382,6 +585,8 @@ def verify_claim(claim, context):
             "status": combined_status,
         },
         "evidence": selected_evidence,
+        "evidence_details": evidence_details,
+        "citations": citations,
     }
 
 
@@ -389,24 +594,48 @@ def verify_claim(claim, context):
 # Validate complete generated answer
 # --------------------------------------------------
 
-
 def validate_answer(
     answer,
     context,
     evidence_selector=None,
     top_k=2,
+    query=None,
 ):
     """
-    Validate individual claims and reconstruct an answer
+    Validate atomic claims and reconstruct an answer
     using only supported claims.
+
+    Processing:
+    1. Split answer into sentences.
+    2. Decompose sentences into atomic claims.
+    3. Select evidence independently for every claim.
+    4. Verify every claim using NLI.
+    5. Preserve supported claims and remove the rest.
+
+    At least two non-empty evidence chunks are required
+    when evidence_selector is provided.
     """
 
     if not isinstance(answer, str):
         raise TypeError("answer must be a string.")
 
-    claims = split_claims(answer)
+    if query is not None:
 
-    if not claims:
+        if not isinstance(query, str):
+            raise TypeError("query must be a string.")
+
+        query = query.strip()
+
+        if not query:
+            raise ValueError(
+                "query cannot be empty when provided."
+            )
+
+    # --------------------------------------------------
+    # Handle empty answers
+    # --------------------------------------------------
+
+    if not answer.strip():
         return {
             "answer": FALLBACK,
             "is_valid": False,
@@ -416,6 +645,7 @@ def validate_answer(
             "claims": [],
         }
 
+    # An existing fallback answer is already safe.
     if answer.strip() == FALLBACK:
         return {
             "answer": FALLBACK,
@@ -425,6 +655,10 @@ def validate_answer(
             "removed_claims": [],
             "claims": [],
         }
+
+    # --------------------------------------------------
+    # Validate evidence selector configuration
+    # --------------------------------------------------
 
     if evidence_selector is not None:
 
@@ -441,16 +675,45 @@ def validate_answer(
         if (
             isinstance(top_k, bool)
             or not isinstance(top_k, int)
-            or top_k <= 0
+            or top_k < MIN_EVIDENCE_CHUNKS
         ):
             raise ValueError(
-                "top_k must be a positive integer."
+                f"top_k must be at least "
+                f"{MIN_EVIDENCE_CHUNKS}."
             )
 
     elif not isinstance(context, str):
         raise TypeError(
-            "context must be a string."
+            "context must be a string when no "
+            "evidence_selector is provided."
         )
+
+    # --------------------------------------------------
+    # Step 1: Atomic claim decomposition
+    # --------------------------------------------------
+
+    claims = decompose_answer_into_atomic_claims(
+        answer
+    )
+
+    if not claims:
+        return {
+            "answer": FALLBACK,
+            "is_valid": False,
+            "is_fully_supported": False,
+            "supported_claims": [],
+            "removed_claims": [],
+            "claims": [],
+        }
+
+    print("\n--- DEBUG: ATOMIC CLAIM DECOMPOSITION ---")
+
+    for index, claim in enumerate(claims, start=1):
+        print(f"{index}. {claim}")
+
+    # --------------------------------------------------
+    # Step 2: Verify each atomic claim independently
+    # --------------------------------------------------
 
     results = []
     supported_claims = []
@@ -459,6 +722,10 @@ def validate_answer(
     for claim in claims:
 
         selected_chunks = None
+
+        # --------------------------------------------------
+        # Select evidence for this individual claim
+        # --------------------------------------------------
 
         if evidence_selector is not None:
 
@@ -495,20 +762,61 @@ def validate_answer(
                 if document:
                     evidence_texts.append(document)
 
-            claim_context = "\n".join(evidence_texts)
+            # --------------------------------------------------
+            # Minimum evidence safety check
+            # --------------------------------------------------
+
+            if len(evidence_texts) < MIN_EVIDENCE_CHUNKS:
+
+                result = _unknown_result(claim)
+
+                result["evidence_chunk_count"] = len(
+                    evidence_texts
+                )
+
+            else:
+
+                claim_context = "\n".join(
+                    evidence_texts
+                )
+
+                evidence_records = _build_evidence_records(
+                    selected_chunks
+                )
+
+                result = verify_claim(
+                    claim,
+                    claim_context,
+                    evidence_records=evidence_records,
+                )
+
+                result["evidence_chunk_count"] = len(
+                    evidence_texts
+                )
 
         else:
-            claim_context = context
 
-        result = verify_claim(
-            claim,
-            claim_context,
-        )
+            # Preserve the original text-context behavior.
+            result = verify_claim(
+                claim,
+                context,
+
+            )
+
+        # --------------------------------------------------
+        # Attach selected chunk metadata
+        # --------------------------------------------------
 
         if selected_chunks is not None:
+
             result["selected_chunks"] = [
                 {
                     "chunk_id": chunk.get("chunk_id"),
+                    "source": chunk.get("source"),
+                    "score": chunk.get("score"),
+                    "semantic_score": chunk.get("semantic_score"),
+                    "keyword_score": chunk.get("keyword_score"),
+                    "rrf_score": chunk.get("rrf_score"),
                     "rerank_score": chunk.get("rerank_score"),
                 }
                 for chunk in selected_chunks
@@ -516,15 +824,25 @@ def validate_answer(
 
         results.append(result)
 
+        # --------------------------------------------------
+        # Option B: Preserve supported claims only
+        # --------------------------------------------------
+
         if result["status"] == "supported":
+
             supported_claims.append(claim)
+
         else:
+
             removed_claims.append({
                 "claim": claim,
                 "status": result["status"],
             })
 
-    # Reconstruct answer using supported claims only.
+    # --------------------------------------------------
+    # Step 3: Reconstruct final answer
+    # --------------------------------------------------
+
     final_answer = (
         " ".join(supported_claims)
         if supported_claims
@@ -535,144 +853,15 @@ def validate_answer(
         len(supported_claims) == len(claims)
     )
 
+    # --------------------------------------------------
+    # Step 4: Return complete validation report
+    # --------------------------------------------------
+
     return {
         "answer": final_answer,
         "is_valid": bool(supported_claims),
         "is_fully_supported": is_fully_supported,
         "supported_claims": supported_claims,
         "removed_claims": removed_claims,
-        "claims": results,
-    }
-
-    """
-    Apply claim-level evidence selection and all-or-nothing validation.
-
-    If evidence_selector is provided:
-    - Select top_k chunks for each individual claim.
-    - Build claim-specific context from those chunks.
-    - Verify the claim against that context.
-
-    If evidence_selector is not provided:
-    - Preserve the original behavior and use the supplied text context.
-    """
-
-    if not isinstance(answer, str):
-        raise TypeError("answer must be a string.")
-
-    claims = split_claims(answer)
-
-    if not claims:
-        return {
-            "answer": FALLBACK,
-            "is_valid": False,
-            "claims": [],
-        }
-
-    # An existing fallback answer is already safe.
-    if answer.strip() == FALLBACK:
-        return {
-            "answer": FALLBACK,
-            "is_valid": True,
-            "claims": [],
-        }
-
-    if evidence_selector is not None:
-
-        if not callable(evidence_selector):
-            raise TypeError(
-                "evidence_selector must be callable."
-            )
-
-        if not isinstance(context, list):
-            raise TypeError(
-                "context must be a list of search results "
-                "when evidence_selector is provided."
-            )
-
-        if (
-            isinstance(top_k, bool)
-            or not isinstance(top_k, int)
-            or top_k <= 0
-        ):
-            raise ValueError(
-                "top_k must be a positive integer."
-            )
-
-    elif not isinstance(context, str):
-        raise TypeError(
-            "context must be a string when no "
-            "evidence_selector is provided."
-        )
-
-    results = []
-
-    for claim in claims:
-
-        selected_chunks = None
-
-        if evidence_selector is not None:
-
-            selected_chunks = evidence_selector(
-                claim,
-                context,
-                top_k=top_k,
-            )
-
-            if not isinstance(selected_chunks, list):
-                raise TypeError(
-                    "evidence_selector must return a list."
-                )
-
-            evidence_texts = []
-
-            for chunk in selected_chunks:
-
-                if not isinstance(chunk, dict):
-                    raise TypeError(
-                        "Each selected chunk must be a dictionary."
-                    )
-
-                document = chunk.get("document")
-
-                if not isinstance(document, str):
-                    raise ValueError(
-                        "Each selected chunk must contain "
-                        "a string 'document' field."
-                    )
-
-                document = document.strip()
-
-                if document:
-                    evidence_texts.append(document)
-
-            claim_context = "\n".join(evidence_texts)
-
-        else:
-            claim_context = context
-
-        result = verify_claim(
-            claim,
-            claim_context,
-        )
-
-        if selected_chunks is not None:
-            result["selected_chunks"] = [
-                {
-                    "chunk_id": chunk.get("chunk_id"),
-                    "rerank_score": chunk.get("rerank_score"),
-                }
-                for chunk in selected_chunks
-            ]
-
-        results.append(result)
-
-    is_valid = all(
-        result["status"] == "supported"
-        for result in results
-    )
-
-    return {
-        "answer": answer if is_valid else FALLBACK,
-        "is_valid": is_valid,
         "claims": results,
     }
