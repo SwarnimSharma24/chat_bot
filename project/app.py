@@ -67,10 +67,43 @@ class ChatSource(BaseModel):
     rrf_score: float | None = None
     rerank_score: float | None = None
 
+    entailment: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+    )
+
+
+class ClaimCitation(BaseModel):
+    chunk_id: int
+    source: str
+    evidence: str
+
+    entailment: float = Field(
+        ge=0.0,
+        le=1.0,
+    )
+
+    contradiction: float = Field(
+        ge=0.0,
+        le=1.0,
+    )
+
+    support_type: str
+
+
 class ClaimEvidence(BaseModel):
     claim: str
     status: str
-    selected_evidence: list[ChatSource] = Field(default_factory=list)
+
+    selected_evidence: list[ChatSource] = Field(
+        default_factory=list
+    )
+
+    citations: list[ClaimCitation] = Field(
+        default_factory=list
+    )
+
 
 class ChatResponse(BaseModel):
     question: str
