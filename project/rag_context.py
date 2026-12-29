@@ -276,6 +276,27 @@ def aggregate_supporting_sources(validation_result):
     )
 
 
+def format_validated_answer(validation_result):
+    """
+    Format the validated answer and communicate
+    limitations when some generated claims are rejected.
+    """
+
+    answer = validation_result["answer"]
+
+    if (
+        validation_result["is_valid"]
+        and not validation_result["is_fully_supported"]
+        and validation_result["removed_claims"]
+    ):
+        answer += (
+            "\n\nSome additional information could not be "
+            "verified using the available knowledge base."
+        )
+
+    return answer
+
+
 def ask_chatbot(
     query,
     semantic_weight=3.0,
@@ -418,7 +439,7 @@ def ask_chatbot(
         )
 
     # Step 8: Use the validated answer.
-    answer = validation_result["answer"]
+    answer = format_validated_answer(validation_result)
 
     print("\n--- DEBUG: FINAL VALIDATED ANSWER ---")
     print(repr(answer))
